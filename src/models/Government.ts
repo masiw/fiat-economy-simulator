@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { Ledger } from '../simulation/Ledger';
 
 export interface Bond {
   id: string;
@@ -10,6 +11,7 @@ export interface Bond {
 export interface GovernmentState {
   id: string;
   name: string;
+  accountId: string;
   treasury: number;
   taxRevenue: number;
   spending: number;
@@ -20,21 +22,35 @@ export interface GovernmentState {
   bonds: Bond[];
 }
 
+/**
+ * The government. Treasury funds are held in a ledger account; tax collection,
+ * spending and bond issuance all go through the ledger so money is conserved
+ * (except for bond issuance, which mints new money into the treasury and
+ * records it as debt).
+ */
 export class Government {
   public readonly id: string;
+  public readonly accountId: string;
   public name: string;
-  public treasury: number;
   public taxRevenue: number;
   public spending: number;
   public cumulativeDebt: number;
   public incomeTaxRate: number;
   public corporateTaxRate: number;
   private bonds: Bond[];
+  private ledger: Ledger;
 
-  constructor(name: string, initialTreasury: number, incomeTaxRate: number, corporateTaxRate: number) {
+  constructor(
+    name: string,
+    initialTreasury: number,
+    incomeTaxRate: number,
+    corporateTaxRate: number,
+    ledger?: Ledger
+  ) {
     this.id = uuidv4();
+    this.ledger = ledger ?? new Ledger();
+    this.accountId = this.ledger.openAccount(`Government:${name}`, initialTreasury);
     this.name = name;
-    this.treasury = initialTreasury;
     this.taxRevenue = 0;
     this.spending = 0;
     this.cumulativeDebt = 0;
@@ -43,30 +59,66 @@ export class Government {
     this.bonds = [];
   }
 
-  collectIncomeTax(income: number): number {
+  get treasury(): number {
+    return this.ledger.balance(this.accountId);
+  }
+
+  /**
+   * Collects income tax from `sourceAccountId`. The nominal tax is
+   * `income * incomeTaxRate`; the amount actually transferred may be less if
+   * the source cannot afford it. Returns the amount actually collected.
+   */
+  collectIncomeTax(sourceAccountId: string, income: number): number {
+    if (income <= 0) return 0;
     const tax = income * this.incomeTaxRate;
-    this.treasury += tax;
-    this.taxRevenue += tax;
-    return tax;
+    const actual = this.ledger.transferUpTo(
+      sourceAccountId,
+      this.accountId,
+      tax,
+      'income_tax'
+    );
+    this.taxRevenue += actual;
+    return actual;
   }
 
-  collectCorporateTax(profit: number): number {
+  /** Same semantics as `collectIncomeTax` for corporate profits. */
+  collectCorporateTax(sourceAccountId: string, profit: number): number {
+    if (profit <= 0) return 0;
     const tax = profit * this.corporateTaxRate;
-    this.treasury += tax;
-    this.taxRevenue += tax;
-    return tax;
+    const actual = this.ledger.transferUpTo(
+      sourceAccountId,
+      this.accountId,
+      tax,
+      'corporate_tax'
+    );
+    this.taxRevenue += actual;
+    return actual;
   }
 
-  spend(amount: number): void {
+  /**
+   * Spends `amount` from the treasury to `destinationAccountId`. Returns the
+   * amount actually spent. The amount is capped by the treasury balance, so
+   * this alone cannot produce deficit spending; to run a deficit, issue bonds
+   * first.
+   */
+  spend(destinationAccountId: string, amount: number): number {
     if (amount <= 0) throw new Error('Spending amount must be positive');
-    this.treasury -= amount;
-    this.spending += amount;
-    if (this.treasury < 0) {
-      this.cumulativeDebt += Math.abs(this.treasury);
-    }
+    const actual = this.ledger.transferUpTo(
+      this.accountId,
+      destinationAccountId,
+      amount,
+      'government_spending'
+    );
+    this.spending += actual;
+    return actual;
   }
 
+  /**
+   * Issues a bond, minting new money into the treasury and adding the face
+   * value to cumulative debt.
+   */
   issueBond(faceValue: number, interestRate: number, periods: number): Bond {
+    if (faceValue <= 0) throw new Error('Face value must be positive');
     const bond: Bond = {
       id: uuidv4(),
       faceValue,
@@ -74,7 +126,7 @@ export class Government {
       periodsRemaining: periods,
     };
     this.bonds.push(bond);
-    this.treasury += faceValue;
+    this.ledger.mint(this.accountId, faceValue, 'bond_issuance');
     this.cumulativeDebt += faceValue;
     return bond;
   }
@@ -92,6 +144,7 @@ export class Government {
     return {
       id: this.id,
       name: this.name,
+      accountId: this.accountId,
       treasury: this.treasury,
       taxRevenue: this.taxRevenue,
       spending: this.spending,

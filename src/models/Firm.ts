@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
+import { Ledger } from '../simulation/Ledger';
 
 export interface FirmState {
   id: string;
   name: string;
+  accountId: string;
   industry: string;
   revenue: number;
   costs: number;
@@ -14,37 +16,48 @@ export interface FirmState {
   productId: string | null;
   bankId: string | null;
   taxesPaid: number;
+  wagePerEmployee: number;
+  productionPerEmployee: number;
 }
 
+/**
+ * A firm. Its cash is held in a ledger account; all actual money movements
+ * (wages paid, revenue received, taxes paid) are performed on the ledger by
+ * the Economy, which then calls `recordWagePayment`, `recordRevenue` and
+ * `recordTaxPaid` on this firm so per-period flow stats stay in sync.
+ */
 export class Firm {
   public readonly id: string;
+  public readonly accountId: string;
   public name: string;
   public industry: string;
   public revenue: number;
   public costs: number;
-  public cash: number;
   public debt: number;
   public employees: string[];
   public wageBill: number;
   public productId: string | null;
   public bankId: string | null;
   public taxesPaid: number;
-  private wagePerEmployee: number;
-  private productionPerEmployee: number;
+  public wagePerEmployee: number;
+  public productionPerEmployee: number;
+  private ledger: Ledger;
 
   constructor(
     name: string,
     industry: string,
     initialCash: number,
     wagePerEmployee: number,
-    productionPerEmployee: number
+    productionPerEmployee: number,
+    ledger?: Ledger
   ) {
     this.id = uuidv4();
+    this.ledger = ledger ?? new Ledger();
+    this.accountId = this.ledger.openAccount(`Firm:${name}`, initialCash);
     this.name = name;
     this.industry = industry;
     this.revenue = 0;
     this.costs = 0;
-    this.cash = initialCash;
     this.debt = 0;
     this.employees = [];
     this.wageBill = 0;
@@ -53,6 +66,10 @@ export class Firm {
     this.taxesPaid = 0;
     this.wagePerEmployee = wagePerEmployee;
     this.productionPerEmployee = productionPerEmployee;
+  }
+
+  get cash(): number {
+    return this.ledger.balance(this.accountId);
   }
 
   hireEmployee(personId: string): void {
@@ -65,52 +82,37 @@ export class Firm {
     this.employees = this.employees.filter(id => id !== personId);
   }
 
-  payWages(): number {
-    const totalWages = this.employees.length * this.wagePerEmployee;
-    if (totalWages > this.cash) {
-      const actualWages = this.cash;
-      this.cash = 0;
-      this.costs += actualWages;
-      this.wageBill += actualWages;
-      return actualWages / Math.max(1, this.employees.length);
-    }
-    this.cash -= totalWages;
-    this.costs += totalWages;
-    this.wageBill += totalWages;
-    return this.wagePerEmployee;
-  }
-
   produce(): number {
     return this.employees.length * this.productionPerEmployee;
   }
 
-  sellProduct(quantity: number, price: number): void {
-    const saleRevenue = quantity * price;
-    this.revenue += saleRevenue;
-    this.cash += saleRevenue;
+  /** Maximum total wages the firm would like to pay this period. */
+  desiredWageBill(): number {
+    return this.employees.length * this.wagePerEmployee;
   }
 
-  payTax(amount: number): void {
-    if (amount < 0) throw new Error('Tax cannot be negative');
-    if (amount > this.cash) amount = this.cash;
-    this.cash -= amount;
+  /** Called by the Economy after a wage transfer has left this firm's account. */
+  recordWagePayment(amount: number): void {
+    if (amount < 0) throw new Error('Amount cannot be negative');
+    this.wageBill += amount;
     this.costs += amount;
+  }
+
+  /** Called by the Economy after a sale has landed in this firm's account. */
+  recordRevenue(amount: number): void {
+    if (amount < 0) throw new Error('Amount cannot be negative');
+    this.revenue += amount;
+  }
+
+  /** Called by the Economy after a tax transfer has left this firm's account. */
+  recordTaxPaid(amount: number): void {
+    if (amount < 0) throw new Error('Tax cannot be negative');
     this.taxesPaid += amount;
+    this.costs += amount;
   }
 
   getProfit(): number {
     return this.revenue - this.costs;
-  }
-
-  takeLoan(amount: number): void {
-    this.debt += amount;
-    this.cash += amount;
-  }
-
-  repayLoan(amount: number): void {
-    if (amount > this.cash) amount = this.cash;
-    this.cash -= amount;
-    this.debt = Math.max(0, this.debt - amount);
   }
 
   resetPeriodCounters(): void {
@@ -124,6 +126,7 @@ export class Firm {
     return {
       id: this.id,
       name: this.name,
+      accountId: this.accountId,
       industry: this.industry,
       revenue: this.revenue,
       costs: this.costs,
@@ -135,6 +138,8 @@ export class Firm {
       productId: this.productId,
       bankId: this.bankId,
       taxesPaid: this.taxesPaid,
+      wagePerEmployee: this.wagePerEmployee,
+      productionPerEmployee: this.productionPerEmployee,
     };
   }
 }
