@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
+import { Ledger } from '../simulation/Ledger';
 
 export interface CentralBankState {
   id: string;
   name: string;
+  accountId: string;
   baseInterestRate: number;
   moneySupply: number;
   reserves: number;
@@ -10,23 +12,49 @@ export interface CentralBankState {
   liabilities: number;
 }
 
+/**
+ * The central bank. It tracks an abstract `moneySupply` counter that
+ * represents the total outstanding base money. Its own reserve account on the
+ * ledger holds whatever share of base money has not yet been disbursed to
+ * other sectors of the economy.
+ *
+ * `issueCurrency` / `withdrawCurrency` are the only normal-path operations
+ * that can change the total ledger balance, via `Ledger.mint` / `Ledger.burn`.
+ */
 export class CentralBank {
   public readonly id: string;
+  public readonly accountId: string;
   public name: string;
   public baseInterestRate: number;
   public moneySupply: number;
-  public reserves: number;
   private assets: number;
   private liabilities: number;
+  private ledger: Ledger;
 
-  constructor(name: string, initialMoneySupply: number, baseInterestRate: number) {
+  constructor(
+    name: string,
+    initialMoneySupply: number,
+    baseInterestRate: number,
+    ledger?: Ledger
+  ) {
     this.id = uuidv4();
+    this.ledger = ledger ?? new Ledger();
+    // Hold 10% of initial money supply as central-bank reserves. The rest is
+    // conceptually out in the economy (and will be created on the ledger by
+    // the other actors' initial endowments).
+    this.accountId = this.ledger.openAccount(
+      `CentralBank:${name}`,
+      initialMoneySupply * 0.1
+    );
     this.name = name;
-    this.moneySupply = initialMoneySupply;
     this.baseInterestRate = baseInterestRate;
-    this.reserves = initialMoneySupply * 0.1;
+    this.moneySupply = initialMoneySupply;
     this.assets = initialMoneySupply;
     this.liabilities = initialMoneySupply;
+  }
+
+  get reserves(): number {
+    return this.ledger.balance(this.accountId);
   }
 
   setInterestRate(rate: number): void {
@@ -36,29 +64,36 @@ export class CentralBank {
 
   issueCurrency(amount: number): void {
     if (amount <= 0) throw new Error('Amount must be positive');
+    this.ledger.mint(this.accountId, amount, 'currency_issue');
     this.moneySupply += amount;
     this.liabilities += amount;
-    this.reserves += amount;
   }
 
   withdrawCurrency(amount: number): void {
     if (amount <= 0) throw new Error('Amount must be positive');
     if (amount > this.reserves) throw new Error('Insufficient reserves');
+    this.ledger.burn(this.accountId, amount, 'currency_withdraw');
     this.moneySupply -= amount;
     this.liabilities -= amount;
-    this.reserves -= amount;
   }
 
-  lendToCommercialBank(amount: number): void {
+  /** Lend reserves to a commercial bank's account on the ledger. */
+  lendToCommercialBank(targetAccountId: string, amount: number): void {
     if (amount <= 0) throw new Error('Amount must be positive');
-    this.reserves -= amount;
-    this.assets += amount * this.baseInterestRate; // interest receivable
+    this.ledger.transfer(
+      this.accountId,
+      targetAccountId,
+      amount,
+      'central_bank_lending'
+    );
+    this.assets += amount;
   }
 
   getState(): CentralBankState {
     return {
       id: this.id,
       name: this.name,
+      accountId: this.accountId,
       baseInterestRate: this.baseInterestRate,
       moneySupply: this.moneySupply,
       reserves: this.reserves,

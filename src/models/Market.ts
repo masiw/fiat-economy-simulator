@@ -18,6 +18,13 @@ export interface MarketState {
   period: number;
 }
 
+/**
+ * The market is a catalogue of products and a log of transactions. It is
+ * responsible for inventory bookkeeping and price adjustment between periods,
+ * but not for moving money — money flow is handled on the ledger by the
+ * Economy, which calls `Market.trade` to update inventory and record a
+ * transaction after the corresponding ledger transfer has succeeded.
+ */
 export class Market {
   private products: Map<string, Product>;
   private transactions: Transaction[];
@@ -52,12 +59,26 @@ export class Market {
     return Array.from(this.products.values()).filter(p => p.category === category);
   }
 
-  trade(buyerId: string, sellerId: string, productId: string, quantity: number): Transaction {
+  /**
+   * Record a trade: decrement product inventory, increment period demand,
+   * and append a transaction. The caller is responsible for moving money on
+   * the ledger before calling this.
+   */
+  trade(
+    buyerId: string,
+    sellerId: string,
+    productId: string,
+    quantity: number
+  ): Transaction {
     const product = this.products.get(productId);
     if (!product) throw new Error('Product not found');
-    if (product.supply < quantity) throw new Error('Insufficient product supply');
+    if (product.inventory < quantity) {
+      throw new Error('Insufficient product supply');
+    }
 
     product.consume(quantity);
+    product.addDemand(quantity);
+
     const transaction: Transaction = {
       id: uuidv4(),
       productId,
@@ -75,6 +96,7 @@ export class Market {
     this.period++;
     for (const product of this.products.values()) {
       product.adjustPrice();
+      product.resetPeriodFlows();
     }
   }
 
