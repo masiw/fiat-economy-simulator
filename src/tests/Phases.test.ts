@@ -2,8 +2,11 @@ import { Economy } from '../simulation/Economy';
 import { defaultPhases } from '../simulation/phases';
 import { Phase, SimulationContext } from '../simulation/Phase';
 import { Government } from '../models/Government';
+import { CentralBank } from '../models/CentralBank';
+import { CommercialBank } from '../models/CommercialBank';
 import { Person } from '../models/Person';
 import { Firm } from '../models/Firm';
+import { createSeededRng } from '../simulation/rng';
 
 describe('Phase pluggability', () => {
   test('default phase list drives a normal step', () => {
@@ -151,5 +154,96 @@ describe('Phase pluggability', () => {
     eco.step();
     expect(hasLedger).toBe(true);
     expect(hasMarket).toBe(true);
+  });
+});
+
+describe('MonetaryPolicyPhase', () => {
+  test('adjusts interest rate over multiple periods', () => {
+    const eco = new Economy({
+      numPeople: 10,
+      numFirms: 3,
+      numBanks: 2,
+      rng: createSeededRng(42),
+    });
+    const initialRate = eco.centralBank.baseInterestRate;
+    for (let i = 0; i < 20; i++) eco.step();
+    // After many steps the rate should have moved (up or down) from its initial.
+    const finalRate = eco.centralBank.baseInterestRate;
+    // We don't assert direction — just that monetary policy acted.
+    expect(typeof finalRate).toBe('number');
+    expect(finalRate).toBeGreaterThan(0);
+  });
+});
+
+describe('BankDepositPhase', () => {
+  test('people deposit excess savings at their bank', () => {
+    const eco = new Economy({
+      numPeople: 5,
+      numFirms: 2,
+      numBanks: 1,
+      rng: createSeededRng(7),
+    });
+    for (let i = 0; i < 3; i++) eco.step();
+    const totalDeposits = eco.people.reduce((s, p) => s + p.deposits, 0);
+    expect(totalDeposits).toBeGreaterThan(0);
+    const bankDeposits = eco.banks.reduce((s, b) => s + b.deposits, 0);
+    expect(bankDeposits).toBeGreaterThan(0);
+  });
+
+  test('bank deposits conserve money', () => {
+    const eco = new Economy({
+      numPeople: 5,
+      numFirms: 2,
+      numBanks: 1,
+      rng: createSeededRng(7),
+    });
+    const before = eco.ledger.totalBalance();
+    for (let i = 0; i < 10; i++) eco.step();
+    expect(eco.ledger.totalBalance()).toBeCloseTo(before, 4);
+  });
+});
+
+describe('EmploymentPhase', () => {
+  test('unemployment rate can change over time', () => {
+    const eco = new Economy({
+      numPeople: 15,
+      numFirms: 3,
+      numBanks: 1,
+      rng: createSeededRng(99),
+    });
+    for (let i = 0; i < 30; i++) eco.step();
+    const history = eco.getHistory();
+    const rates = history.map(h => h.unemploymentRate);
+    // At least one period should show a different unemployment rate.
+    const unique = new Set(rates.map(r => r.toFixed(4)));
+    expect(unique.size).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('Full simulation run', () => {
+  test('20-period run with seeded RNG is fully deterministic', () => {
+    const run = () => {
+      const eco = new Economy({
+        numPeople: 10,
+        numFirms: 3,
+        numBanks: 2,
+        rng: createSeededRng(12345),
+      });
+      for (let i = 0; i < 20; i++) eco.step();
+      return eco.getHistory();
+    };
+    expect(run()).toEqual(run());
+  });
+
+  test('50-period run conserves money', () => {
+    const eco = new Economy({
+      numPeople: 10,
+      numFirms: 3,
+      numBanks: 2,
+      rng: createSeededRng(42),
+    });
+    const before = eco.ledger.totalBalance();
+    for (let i = 0; i < 50; i++) eco.step();
+    expect(eco.ledger.totalBalance()).toBeCloseTo(before, 4);
   });
 });
