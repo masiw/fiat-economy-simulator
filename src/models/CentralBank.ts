@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Ledger } from '../simulation/Ledger';
+import { Agent } from '../simulation/Agent';
 
 export interface CentralBankState {
   id: string;
@@ -21,7 +22,9 @@ export interface CentralBankState {
  * `issueCurrency` / `withdrawCurrency` are the only normal-path operations
  * that can change the total ledger balance, via `Ledger.mint` / `Ledger.burn`.
  */
-export class CentralBank {
+export class CentralBank implements Agent {
+  static readonly KIND = 'central_bank';
+  public readonly kind = CentralBank.KIND;
   public readonly id: string;
   public readonly accountId: string;
   public name: string;
@@ -75,6 +78,12 @@ export class CentralBank {
     this.ledger.burn(this.accountId, amount, 'currency_withdraw');
     this.moneySupply -= amount;
     this.liabilities -= amount;
+  }
+
+  /** The central bank carries no per-period flow counters of its own. */
+  resetPeriodCounters(): void {
+    // no-op; wired up so CentralBank satisfies the Agent interface and
+    // participates in the ResetPeriodCountersPhase uniformly.
   }
 
   /** Lend reserves to a commercial bank's account on the ledger. */

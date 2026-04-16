@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Ledger } from '../simulation/Ledger';
+import { Agent } from '../simulation/Agent';
 
 export interface FirmState {
   id: string;
@@ -26,7 +27,9 @@ export interface FirmState {
  * the Economy, which then calls `recordWagePayment`, `recordRevenue` and
  * `recordTaxPaid` on this firm so per-period flow stats stay in sync.
  */
-export class Firm {
+export class Firm implements Agent {
+  static readonly KIND = 'firm';
+  public readonly kind = Firm.KIND;
   public readonly id: string;
   public readonly accountId: string;
   public name: string;

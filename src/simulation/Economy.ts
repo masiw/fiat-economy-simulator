@@ -6,6 +6,9 @@ import { Product, ProductCategory } from '../models/Product';
 import { Person } from '../models/Person';
 import { Firm } from '../models/Firm';
 import { Ledger } from './Ledger';
+import { AgentRegistry } from './AgentRegistry';
+import { Phase, SimulationContext } from './Phase';
+import { defaultPhases } from './phases';
 
 export interface EconomyConfig {
   centralBankName?: string;
@@ -18,6 +21,10 @@ export interface EconomyConfig {
   numPeople?: number;
   numFirms?: number;
   numBanks?: number;
+  /** Custom phase list — overrides the default economic cycle. */
+  phases?: Phase[];
+  /** Inject a deterministic RNG for reproducible runs. Defaults to Math.random. */
+  rng?: () => number;
 }
 
 export interface EconomicStats {
@@ -54,15 +61,40 @@ interface ProductSeed {
 
 export class Economy {
   public readonly ledger: Ledger;
-  public centralBank: CentralBank;
-  public government: Government;
-  public banks: CommercialBank[];
-  public people: Person[];
-  public firms: Firm[];
-  public market: Market;
+  public readonly market: Market;
+  public readonly agents: AgentRegistry;
+  /** The ordered phase pipeline executed on each call to `step()`. */
+  public phases: Phase[];
+  private rng: () => number;
   private period: number;
   private statsHistory: EconomicStats[];
   private previousPriceLevel: number;
+
+  // ── convenience getters (backwards-compatible with pre-registry API) ──
+
+  get centralBank(): CentralBank {
+    const cb = this.agents.first<CentralBank>(CentralBank.KIND);
+    if (!cb) throw new Error('No central bank registered');
+    return cb;
+  }
+
+  get government(): Government {
+    const gov = this.agents.first<Government>(Government.KIND);
+    if (!gov) throw new Error('No government registered');
+    return gov;
+  }
+
+  get banks(): CommercialBank[] {
+    return this.agents.byKind<CommercialBank>(CommercialBank.KIND);
+  }
+
+  get people(): Person[] {
+    return this.agents.byKind<Person>(Person.KIND);
+  }
+
+  get firms(): Firm[] {
+    return this.agents.byKind<Firm>(Firm.KIND);
+  }
 
   constructor(config: EconomyConfig = {}) {
     const {
@@ -76,28 +108,30 @@ export class Economy {
       numPeople = 10,
       numFirms = 3,
       numBanks = 2,
+      phases,
+      rng = Math.random,
     } = config;
 
     this.ledger = new Ledger();
+    this.market = new Market();
+    this.agents = new AgentRegistry();
+    this.phases = phases ?? defaultPhases();
+    this.rng = rng;
     this.period = 0;
     this.statsHistory = [];
     this.previousPriceLevel = 1;
 
-    this.centralBank = new CentralBank(
-      centralBankName,
-      initialMoneySupply,
-      baseInterestRate,
-      this.ledger
-    );
-    this.government = new Government(
-      governmentName,
-      initialTreasury,
-      incomeTaxRate,
-      corporateTaxRate,
-      this.ledger
+    // ── build actors and register them ──
+
+    this.agents.add(
+      new CentralBank(centralBankName, initialMoneySupply, baseInterestRate, this.ledger)
     );
 
-    this.banks = [];
+    this.agents.add(
+      new Government(governmentName, initialTreasury, incomeTaxRate, corporateTaxRate, this.ledger)
+    );
+
+    const banks: CommercialBank[] = [];
     for (let i = 0; i < numBanks; i++) {
       const bank = new CommercialBank(
         `Commercial Bank ${i + 1}`,
@@ -106,10 +140,10 @@ export class Economy {
         baseInterestRate - 0.01,
         this.ledger
       );
-      this.banks.push(bank);
+      banks.push(bank);
+      this.agents.add(bank);
     }
 
-    this.market = new Market();
     const productSeeds: ProductSeed[] = [
       { name: 'Bread', category: 'food', basePrice: 2.5 },
       { name: 'Housing', category: 'housing', basePrice: 800 },
@@ -118,25 +152,25 @@ export class Economy {
       { name: 'Healthcare', category: 'services', basePrice: 100 },
     ];
     productSeeds.forEach(seed => {
-      // Start with zero inventory — firms build supply via `produce()`.
       this.market.addProduct(new Product(seed.name, seed.category, seed.basePrice, 0));
     });
 
-    this.people = [];
+    const people: Person[] = [];
     for (let i = 0; i < numPeople; i++) {
       const person = new Person(
         `Person ${i + 1}`,
-        1000 + Math.random() * 2000,
-        0.6 + Math.random() * 0.3,
+        1000 + rng() * 2000,
+        0.6 + rng() * 0.3,
         this.ledger
       );
-      person.bankId = this.banks[i % this.banks.length].id;
-      this.people.push(person);
+      person.bankId = banks[i % banks.length].id;
+      people.push(person);
+      this.agents.add(person);
     }
 
-    this.firms = [];
-    const industries = ['Manufacturing', 'Retail', 'Technology'];
     const marketProducts = this.market.getAllProducts();
+    const industries = ['Manufacturing', 'Retail', 'Technology'];
+    const firms: Firm[] = [];
     for (let i = 0; i < numFirms; i++) {
       const firm = new Firm(
         `Firm ${i + 1}`,
@@ -146,125 +180,47 @@ export class Economy {
         10,
         this.ledger
       );
-      firm.bankId = this.banks[i % this.banks.length].id;
+      firm.bankId = banks[i % banks.length].id;
       if (marketProducts.length > 0) {
         firm.productId = marketProducts[i % marketProducts.length].id;
       }
-      this.firms.push(firm);
+      firms.push(firm);
+      this.agents.add(firm);
     }
 
-    this.people.forEach((person, i) => {
-      const firm = this.firms[i % this.firms.length];
+    people.forEach((person, i) => {
+      const firm = firms[i % firms.length];
       firm.hireEmployee(person.id);
       person.employerId = firm.id;
     });
   }
 
+  /**
+   * Advance the simulation by one period. Runs each registered phase in order,
+   * then collects statistics.
+   */
   step(): void {
     this.period++;
     this.ledger.advancePeriod();
 
-    this.government.resetPeriodCounters();
-    this.people.forEach(p => p.resetPeriodCounters());
-    this.firms.forEach(f => f.resetPeriodCounters());
+    const ctx: SimulationContext = {
+      period: this.period,
+      ledger: this.ledger,
+      market: this.market,
+      agents: this.agents,
+      rng: this.rng,
+    };
 
-    // 1. Firms produce goods and add to market inventory.
-    for (const firm of this.firms) {
-      const units = firm.produce();
-      if (firm.productId && units > 0) {
-        const product = this.market.getProduct(firm.productId);
-        if (product) product.addSupply(units);
-      }
+    for (const phase of this.phases) {
+      phase.execute(ctx);
     }
 
-    // 2. Firms pay wages. Actual transfer is capped by the firm's cash so
-    //    an under-capitalised firm simply pays a partial wage.
-    for (const firm of this.firms) {
-      if (firm.employees.length === 0) continue;
-      const desired = firm.desiredWageBill();
-      const affordable = Math.min(desired, firm.cash);
-      if (affordable <= 0) continue;
-      const perEmployee = affordable / firm.employees.length;
-      for (const personId of firm.employees) {
-        const person = this.people.find(p => p.id === personId);
-        if (!person) continue;
-        const moved = this.ledger.transferUpTo(
-          firm.accountId,
-          person.accountId,
-          perEmployee,
-          'wage'
-        );
-        if (moved > 0) {
-          person.recordIncome(moved);
-          firm.recordWagePayment(moved);
-        }
-      }
-    }
-
-    // 3. People pay income tax on wages earned this period.
-    for (const person of this.people) {
-      if (person.income <= 0) continue;
-      const actual = this.government.collectIncomeTax(
-        person.accountId,
-        person.income
-      );
-      person.recordTaxPaid(actual);
-    }
-
-    // 4. People consume products from firms that have inventory.
-    for (const person of this.people) {
-      const budget = person.getConsumptionBudget();
-      if (budget <= 0) continue;
-      const candidateFirms = this.firms.filter(f => {
-        if (!f.productId) return false;
-        const product = this.market.getProduct(f.productId);
-        return product !== undefined && product.inventory > 0 && product.price > 0;
-      });
-      if (candidateFirms.length === 0) continue;
-      const firm = candidateFirms[Math.floor(Math.random() * candidateFirms.length)];
-      const product = this.market.getProduct(firm.productId!);
-      if (!product) continue;
-      const maxQty = Math.floor(budget / product.price);
-      const qty = Math.min(maxQty, product.inventory);
-      if (qty <= 0) continue;
-      const cost = qty * product.price;
-      // Budget is bounded by savings, so this strict transfer cannot fail.
-      this.ledger.transfer(person.accountId, firm.accountId, cost, 'consumption');
-      this.market.trade(person.accountId, firm.accountId, product.id, qty);
-      firm.recordRevenue(cost);
-      person.recordConsumption(cost);
-    }
-
-    // 5. Firms pay corporate tax on this period's profit.
-    for (const firm of this.firms) {
-      const profit = firm.getProfit();
-      if (profit > 0) {
-        const actual = this.government.collectCorporateTax(firm.accountId, profit);
-        firm.recordTaxPaid(actual);
-      }
-    }
-
-    // 6. Government spends 90% of this period's tax revenue evenly across
-    //    people (modelled as transfers, e.g. social spending). Bounded by
-    //    whatever the treasury actually holds.
-    const govSpending = this.government.taxRevenue * 0.9;
-    if (govSpending > 0 && this.people.length > 0) {
-      const perPerson = govSpending / this.people.length;
-      if (perPerson > 0) {
-        for (const person of this.people) {
-          this.government.spend(person.accountId, perPerson);
-        }
-      }
-    }
-
-    // 7. Advance market period: adjust prices and reset per-period flows.
-    this.market.advancePeriod();
-
-    // 8. Collect statistics.
     this.statsHistory.push(this.collectStats());
   }
 
   private collectStats(): EconomicStats {
+    const people = this.people;
+    const firms = this.firms;
     const allProducts = this.market.getAllProducts();
     const currentPriceLevel =
       allProducts.length > 0
@@ -276,18 +232,18 @@ export class Economy {
         : 0;
     this.previousPriceLevel = currentPriceLevel;
 
-    const totalEmployed = this.people.filter(p => p.employerId !== null).length;
-    const totalWages = this.people.reduce((sum, p) => sum + p.income, 0);
-    const averageWage = this.people.length > 0 ? totalWages / this.people.length : 0;
-    const gdp = this.firms.reduce((sum, f) => sum + f.revenue, 0);
+    const totalEmployed = people.filter(p => p.employerId !== null).length;
+    const totalWages = people.reduce((sum, p) => sum + p.income, 0);
+    const averageWage = people.length > 0 ? totalWages / people.length : 0;
+    const gdp = firms.reduce((sum, f) => sum + f.revenue, 0);
 
     return {
       period: this.period,
       gdp,
       totalEmployed,
       unemploymentRate:
-        this.people.length > 0
-          ? (this.people.length - totalEmployed) / this.people.length
+        people.length > 0
+          ? (people.length - totalEmployed) / people.length
           : 0,
       averageWage,
       inflation,

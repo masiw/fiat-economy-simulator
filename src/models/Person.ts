@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Ledger } from '../simulation/Ledger';
+import { Agent } from '../simulation/Agent';
 
 export interface PersonState {
   id: string;
@@ -23,7 +24,9 @@ export interface PersonState {
  * `taxesPaid`, `consumptionSpent`) are updated by the Economy after it moves
  * money on the ledger.
  */
-export class Person {
+export class Person implements Agent {
+  static readonly KIND = 'person';
+  public readonly kind = Person.KIND;
   public readonly id: string;
   public readonly accountId: string;
   public name: string;

@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Ledger } from '../simulation/Ledger';
+import { Agent } from '../simulation/Agent';
 
 export interface Loan {
   id: string;
@@ -29,7 +30,9 @@ export interface CommercialBankState {
  * ledger. The `deposits` counter tracks the aggregate customer-facing deposit
  * liability; in this simplified model it follows reserves one-for-one.
  */
-export class CommercialBank {
+export class CommercialBank implements Agent {
+  static readonly KIND = 'commercial_bank';
+  public readonly kind = CommercialBank.KIND;
   public readonly id: string;
   public readonly accountId: string;
   public name: string;
@@ -114,6 +117,12 @@ export class CommercialBank {
 
   getTotalLoans(): number {
     return this.outstandingLoans.reduce((sum, l) => sum + l.remainingBalance, 0);
+  }
+
+  /** Commercial banks do not currently carry per-period flow counters. */
+  resetPeriodCounters(): void {
+    // no-op; wired up so CommercialBank satisfies the Agent interface and
+    // participates in the ResetPeriodCountersPhase uniformly.
   }
 
   getState(): CommercialBankState {

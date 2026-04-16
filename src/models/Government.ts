@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Ledger } from '../simulation/Ledger';
+import { Agent } from '../simulation/Agent';
 
 export interface Bond {
   id: string;
@@ -28,7 +29,9 @@ export interface GovernmentState {
  * (except for bond issuance, which mints new money into the treasury and
  * records it as debt).
  */
-export class Government {
+export class Government implements Agent {
+  static readonly KIND = 'government';
+  public readonly kind = Government.KIND;
   public readonly id: string;
   public readonly accountId: string;
   public name: string;
