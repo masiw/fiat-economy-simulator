@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect width="100" height="100" fill="#1a1a2e"/>
+  <line x1="33" y1="10" x2="33" y2="90" stroke="#444" stroke-width="6"/>
+  <line x1="67" y1="10" x2="67" y2="90" stroke="#444" stroke-width="6"/>
+  <line x1="10" y1="33" x2="90" y2="33" stroke="#444" stroke-width="6"/>
+  <line x1="10" y1="67" x2="90" y2="67" stroke="#444" stroke-width="6"/>
+  <text x="17" y="30" font-size="22" fill="#e94560" font-family="system-ui">X</text>
+  <text x="51" y="62" font-size="22" fill="#4fc3f7" font-family="system-ui">O</text>
+</svg>
